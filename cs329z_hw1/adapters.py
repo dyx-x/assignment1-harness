@@ -82,6 +82,9 @@ def run_daily_digest(emails: list[Email], lm: LMCallable) -> str:
       site that email is about; it contains no term listed for the gold
       ignore emails.
     """
+
+    from .pipelines import digest
+    return digest.build_digest(emails, lm)
     
 
 
