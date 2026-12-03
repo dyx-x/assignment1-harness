@@ -45,6 +45,8 @@ uv run pytest tests/test_daily_digest.py
 Add -m live -s for the live tests (-s shows what they print).
 """
 
+from __future__ import annotations
+
 """Problem (daily_digest): a two-stage pipeline example.
 
 Aggregation is done in code; the model is called once per email to classify
@@ -56,8 +58,6 @@ Tuning knobs:
   * MAX_WORKERS   -- fan-out of the classification stage
 
 """
-
-from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 
@@ -94,7 +94,7 @@ Rules:
 def _safe_classify(email: Email, lm: LMCallable) -> tuple[str, str]:
     """Return (category, reason); contract guarantee classify_priority not raise"""
     result = classify_priority(email, lm)
-    return result['catagory'], result['reason']
+    return result['category'], result['reason']
 
 
 def _classify_all(emails: list[Email], lm: LMCallable) -> list[tuple[str, str]]:
@@ -140,7 +140,7 @@ def _merge_and_sort(
             kept[by_thread[thread_id]] = (rank, email, reason)
 
     # stable: original order within a rank
-    kept.sort(lambda item: item[0])
+    kept.sort(key=lambda item: item[0])
     return kept
 
 
@@ -151,24 +151,24 @@ def _merge_and_sort(
 
 def _render_urgent(email: Email, reason: str) -> str:
     """Full detail for urgent mail: the model must be able to name the entity."""
-    to = ', '.join(email.get('to') or [])
+    body = ' '.join((email.get('body') or '').split())
     return (
+        '[URGENT]\n'
         f'From: {email.get('from', '')}\n'
-        f'To: {to}\n'
         f'Date: {email.get('date', '')}\n'
-        f'Subject: {email.get('subject', '')}\n\n'
-        f'{email.get('body', '')}'
-        f'{reason}'
+        f'Subject: {email.get('subject', '')}\n'
+        f'Body: {body}\n'
+        f'why urgent: {reason}\n\n'
     )
 
 
 def _render_normal(email: Email) -> str:
     """One line is enough for ordinary mail; saves the 280-word budget."""
-    return f'Subject: {email.get('subject', '')}'
+    return f'Subject: {email.get('subject', '')}\n\n'
 
 
 def _build_messages(kept: list[tuple[str, Email, str]]) -> list[dict]:
-    user_prompt = ''
+    user_prompt = "Today's mail: \n"
     for rank, email, reason in kept:
         user_prompt += _render_urgent(email, reason) if rank == 0 else _render_normal(email)
     messages = [
@@ -202,3 +202,4 @@ def build_digest(emails: list[Email], lm: LMCallable) -> str:
     # Do not slice to 300 words: the prompt enforces the limit, and slicing
     # could cut off the name of an urgent item.
     return reply if isinstance(reply, str) else str(reply)
+ 
