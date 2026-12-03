@@ -61,7 +61,10 @@ def run_priority(email: Email, lm: LMCallable) -> dict:
     * The function does not raise and does not modify ``email``.
     * Live: at least 85% agreement with tests/fixtures/priority_gold.json.
     """
-    raise NotImplementedError
+
+    from .pipelines import priority
+    return priority.classify_priority(email, lm)
+
 
 
 def run_daily_digest(emails: list[Email], lm: LMCallable) -> str:

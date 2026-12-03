@@ -46,29 +46,30 @@ Message = dict  # {"role": "system" | "user" | "assistant", "content": str}
 
 # Model used for each role. Override any of these with the environment
 # variable CS329Z_<ROLE>_MODEL, e.g. CS329Z_GRADING_MODEL.
+# Note: grading restores the course defaults; these names are for local runs.
 DEFAULT_MODELS = {
-    "grading": "openai/gpt-6-luna",  # the model your agent is graded with
-    "user": "openai/gpt-6-luna",  # plays the simulated users
-    "judge": "openai/gpt-6-sol",  # scores evaluation transcripts
+    "grading": "deepseek-flash",  # cheap and fast
+    "user": "deepseek-flash",  # plays the simulated users
+    "judge": "deepseek-v4-pro",  # scores evaluation transcripts
 }
 
-# Calls go to OpenRouter, which fronts many providers behind one
-# OpenAI-compatible API. Model names carry the provider as a prefix
-# ("openai/gpt-6-luna"); https://openrouter.ai/models lists them.
-OPENROUTER_URL = "https://openrouter.ai/api/v1"
+# Calls go straight to DeepSeek's OpenAI-compatible endpoint.
+# https://api-docs.deepseek.com/quick_start/pricing
+DEEPSEEK_URL = "https://api.deepseek.com"
 
-# Reasoning effort requested from models that accept it (GPT-5 and GPT-6).
-# Override with CS329Z_REASONING_EFFORT.
+# Reasoning effort for thinking mode ("low" / "high" / "max", or "none" to
+# switch thinking off). Override with CS329Z_REASONING_EFFORT.
 DEFAULT_REASONING_EFFORT = "low"
 
 # USD per 1M tokens: (input, cached input, output), keyed by the model name
-# without its provider prefix. OpenRouter reports the exact cost of each
-# call in the response, and the ledger records that; this table is the
-# fallback for a response without one, and it is checked when an LM is
-# created so that an unknown model fails before a paid call. Read from
-# https://openrouter.ai/models on 2026-10-05 (the same as OpenAI's list
-# prices).
+# without its provider prefix. DeepSeek does not report cost in the response,
+# so this table is what the ledger uses; it is also checked when an LM is
+# created so that an unknown model fails before a paid call. DeepSeek prices
+# are peak/off-peak; the values below are off-peak from
+# https://api-docs.deepseek.com/quick_start/pricing on 2026-12-02.
 PRICES = {
+    "deepseek-flash": (0.15, 0.003, 0.60),
+    "deepseek-v4-pro": (0.66, 0.022, 1.98),
     "gpt-4.1": (2.00, 0.50, 8.00),
     "gpt-4.1-mini": (0.40, 0.10, 1.60),
     "gpt-4.1-nano": (0.10, 0.025, 0.40),
@@ -220,8 +221,8 @@ class LM:
     Parameters
     ----------
     model:
-        A role ("grading", "user", "judge"), an OpenRouter model name such
-        as "openai/gpt-6-sol", or ``None`` for "grading".
+        A role ("grading", "user", "judge"), a DeepSeek model name such
+        as "deepseek-flash", or ``None`` for "grading".
     temperature, max_tokens:
         Sampling settings. They are part of the cache key. Reasoning models
         spend part of ``max_tokens`` on hidden reasoning, so keep it large.
@@ -353,42 +354,42 @@ class LM:
         if self._client is None:
             from openai import OpenAI
 
-            key = os.environ.get("OPENROUTER_API_KEY")
+            key = os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("OPENROUTER_API_KEY")
             if not key:
                 raise RuntimeError(
-                    "OPENROUTER_API_KEY is not set. Copy .env.example to .env and add your key."
+                    "DEEPSEEK_API_KEY is not set. Copy .env.example to .env and add your key."
                 )
             self._client = OpenAI(
-                base_url=OPENROUTER_URL,
+                base_url=DEEPSEEK_URL,
                 api_key=key,
                 max_retries=6,
                 timeout=120,
-                default_headers={"X-Title": "CS329Z HW1"},
             )
         kwargs: dict = {
             "model": self.model,
             "messages": messages,
             "max_tokens": self.max_tokens,
-            # OpenRouter extensions: the reasoning effort, and the request
-            # that the response carry the cost of the call.
-            "extra_body": {"usage": {"include": True}},
         }
         if self.model not in _NO_TEMPERATURE:
             kwargs["temperature"] = self.temperature
+        # DeepSeek thinking mode: the toggle lives in extra_body, while the
+        # effort is a top-level argument. "none" switches thinking off.
         effort = os.environ.get("CS329Z_REASONING_EFFORT", DEFAULT_REASONING_EFFORT)
         if effort and self.model not in _NO_EFFORT:
-            kwargs["extra_body"]["reasoning"] = {"effort": effort}
+            kwargs["reasoning_effort"] = effort
+            kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
         try:
             response = self._client.chat.completions.create(**kwargs)
-        except Exception as exc:  # some models reject temperature or reasoning effort
+        except Exception as exc:  # fall back on unsupported sampling params
             text = str(exc)
             if "temperature" in text and "temperature" in kwargs:
                 _NO_TEMPERATURE.add(self.model)
                 kwargs.pop("temperature")
                 response = self._client.chat.completions.create(**kwargs)
-            elif "reasoning" in text and "reasoning" in kwargs["extra_body"]:
+            elif ("reasoning" in text or "thinking" in text) and "extra_body" in kwargs:
                 _NO_EFFORT.add(self.model)
-                kwargs["extra_body"].pop("reasoning")
+                kwargs.pop("reasoning_effort", None)
+                kwargs.pop("extra_body", None)
                 response = self._client.chat.completions.create(**kwargs)
             else:
                 raise
@@ -406,9 +407,10 @@ class LM:
             "reasoning": reasoning,
             "finish_reason": getattr(choice, "finish_reason", None),
         }
-        cost = getattr(u, "cost", None)  # OpenRouter's figure for this call
-        if isinstance(cost, (int, float)):
-            usage["cost"] = float(cost)
+        cost = getattr(u, "cost", None)  # providers that report cost directly
+        if not isinstance(cost, (int, float)):  # DeepSeek: price from the table
+            cost = cost_usd(self.model, usage["input"], usage["cached"], usage["output"])
+        usage["cost"] = float(cost)
         return text, usage
 
 

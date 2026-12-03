@@ -16,7 +16,7 @@ import re
 from cs329z_hw1.types import Email, LMCallable
 
 LABELS = ("urgent", "normal", "ignore")
-FALLBACK_REASON = "Unable to classify this email."
+FALLBACK_REASON = "Can't classify reply."
 
 # ---------------------------------------------------------------------------
 # 1. Prompt: the rubric goes in the system message, the email in the user one
@@ -76,31 +76,51 @@ def _parse_reply(reply: str) -> dict:
     but the deterministic tests feed replies in arbitrary shapes. The strict
     path wins when available; the fallback only handles the messy cases.
     """
-    text = None
-    low = None
+    text = reply if isinstance(reply, str) else ''
+    low = text.lower()
 
     category = None
 
     # Strict path A: "CATEGORY: urgent" style line.
-
+    m = re.search(r'\bcategory\s*:\s*(urgent|normal|ignore)\b', low)
+    if m:
+        category = m.group(1)
 
     # Strict path B: JSON object with a "category" field.
+    if category is None:
+        try:
+            obj = json.loads(low)
+            if isinstance(obj, dict) and str(obj.get('category', "")) in LABELS:
+                category = str(obj['category'])
+        except (ValueError, TypeError):
+            pass
 
 
     # Fallback: find label words anywhere in the whole reply (not just line 1).
     # One distinct label -> use it. Zero or several -> unknown, never a guess.
+    if category is None:
+        m = set(_WORD.findall(low))
+        category = next(iter(m)) if len(m) == 1 else 'unknown'
+        
 
+    return {'category': category, 'reason': _extract_reason(text)}
 
 
 def _extract_reason(text: str) -> str:
-    m = None
+    m = re.search(r'\breason\s*:\s*(.+)', text, flags=re.IGNORECASE)
+
     if m:
-        return 
+        return m.group(1)
+
     try:
-        obj = None
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return str(obj.get('reason') or obj.get('why') or 'None.').strip()
     except (ValueError, TypeError):
         pass
-    return text.strip()[:300]
+
+    # might be reason
+    return text.strip()[:300] if text.strip() != '' else 'None.'
 
 
 # ---------------------------------------------------------------------------
@@ -109,3 +129,16 @@ def _extract_reason(text: str) -> str:
 
 def classify_priority(email: Email, lm: LMCallable) -> dict:
     """Classify one email. The adapter delegates straight here."""
+    messages = [
+        {'role': 'system', 'content': SYSTEM_PROMPT},
+        {'role': 'user', 'content': _render_email(email)},
+    ]
+
+    try:
+        reply = lm(messages)
+    except Exception:
+        # "does not raise"  OutputTruncated costs money
+        # but carries no usable text, so treat it as no label.
+        return {'category': 'unknown', 'reason': FALLBACK_REASON}
+    return _parse_reply(reply)
+
